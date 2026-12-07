@@ -2,13 +2,17 @@ package com.walletapi.service;
 
 import com.walletapi.exception.AccountNotActiveException;
 import com.walletapi.exception.AccountNotFoundException;
+import com.walletapi.exception.DuplicateAccountException;
 import com.walletapi.exception.InsufficientFundsException;
 import com.walletapi.exception.InvalidAmountException;
+import com.walletapi.exception.InvalidStatusTransitionException;
 import com.walletapi.model.Account;
 import com.walletapi.model.AccountStatus;
-import jakarta.transaction.Transactional;
-import org.springframework.stereotype.Service;
+import com.walletapi.model.Currency;
 import com.walletapi.repository.AccountRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -29,14 +33,10 @@ public class AccountService {
         if (ownerId == null) {
             throw new IllegalArgumentException("Owner ID is required");
         }
-        if (currency == null) {
-            throw new IllegalArgumentException("Currency must be a valid 3-letter ISO code");
-        }
-
-        String normalizedCurrency = currency.toUpperCase();
+        String normalizedCurrency = Currency.parse(currency).name();
 
         if (accountRepository.existsByOwnerIdAndCurrency(ownerId, normalizedCurrency)) {
-            throw new IllegalArgumentException("User already has an account in " + normalizedCurrency);
+            throw new DuplicateAccountException(normalizedCurrency);
         }
 
         Account account = new Account();
@@ -50,7 +50,20 @@ public class AccountService {
         account.setDailyLimit(DEFAULT_DAILY_LIMIT);
         account.setCreatedAt(Instant.now());
 
-        return accountRepository.save(account);
+        try {
+            return accountRepository.save(account);
+        } catch (DataIntegrityViolationException e) {
+            throw new DuplicateAccountException(normalizedCurrency);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Account getOwnedAccount(UUID accountId, UUID ownerId) {
+        Account account = findAccount(accountId);
+        if (!account.getOwnerId().equals(ownerId)) {
+            throw new AccountNotFoundException(accountId);
+        }
+        return account;
     }
 
     @Transactional
@@ -76,12 +89,12 @@ public class AccountService {
     public Account changeStatus(UUID accountId, AccountStatus target) {
         Account account = findAccount(accountId);
         if (!account.getStatus().canTransitionTo(target)) {
-            throw new IllegalStateException(
+            throw new InvalidStatusTransitionException(
                     "Invalid transition " + account.getStatus() + " -> " + target);
         }
         if (target == AccountStatus.CLOSED
                 && account.getAvailableBalance().compareTo(BigDecimal.ZERO) != 0) {
-            throw new IllegalStateException("Account balance must be zero to close");
+            throw new InvalidStatusTransitionException("Account balance must be zero to close");
         }
         account.setStatus(target);
         return accountRepository.save(account);
@@ -108,7 +121,8 @@ public class AccountService {
     private void validateAmount(BigDecimal amount) {
         if (amount == null || amount.signum() <= 0) {
             throw new InvalidAmountException("Amount must be greater than 0");
-        } if (amount.stripTrailingZeros().scale() > 2) {
+        }
+        if (amount.stripTrailingZeros().scale() > 2) {
             throw new InvalidAmountException("Amount must have at most 2 decimals");
         }
     }
