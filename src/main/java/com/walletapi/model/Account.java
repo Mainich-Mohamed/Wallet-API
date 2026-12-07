@@ -11,7 +11,8 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "accounts")
+@Table(name = "accounts",
+        uniqueConstraints = @UniqueConstraint(columnNames = {"owner_id", "currency"}))
 @Getter
 @Setter
 @NoArgsConstructor
